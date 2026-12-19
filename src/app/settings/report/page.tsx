@@ -1,10 +1,11 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useSession } from "next-auth/react";
 import { AppShell } from "@/components/app-shell";
 import { Button } from "@/components/ui/button";
+import { PeriodOverrideDialog } from "@/components/period-override-dialog";
 import { useBudgetSettings } from "@/hooks/use-budget-settings";
 import { getCycleRange, getCurrentCycle, MONTHS } from "@/lib/cycle";
 import { formatCurrency, formatDate } from "@/lib/utils";
@@ -27,6 +28,7 @@ import {
   Wallet,
   Check,
   RotateCcw,
+  CalendarClock,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -72,19 +74,31 @@ interface ApiFourPocketsResponse {
 
 export default function GenerateReportPage() {
   const { data: session } = useSession();
-  const { isBudgetingEnabled, resetDay } = useBudgetSettings();
+  const {
+    isBudgetingEnabled,
+    resetDay,
+    resetDayOverrides,
+    overridesKey,
+    setResetDayOverrides,
+  } = useBudgetSettings();
 
   // Active month/year initialized to current cycle
-  const [month, setMonth] = useState(() => getCurrentCycle(resetDay, new Date()).month);
-  const [year, setYear] = useState(() => getCurrentCycle(resetDay, new Date()).year);
-  const [prevResetDay, setPrevResetDay] = useState(resetDay);
+  const [month, setMonth] = useState(
+    () => getCurrentCycle(resetDay, new Date(), resetDayOverrides).month
+  );
+  const [year, setYear] = useState(
+    () => getCurrentCycle(resetDay, new Date(), resetDayOverrides).year
+  );
+  const [overrideDialogOpen, setOverrideDialogOpen] = useState(false);
+  const hasUserNavigatedRef = useRef(false);
 
-  if (prevResetDay !== resetDay) {
-    setPrevResetDay(resetDay);
-    const active = getCurrentCycle(resetDay, new Date());
-    setMonth(active.month);
-    setYear(active.year);
-  }
+  useEffect(() => {
+    if (!hasUserNavigatedRef.current) {
+      const active = getCurrentCycle(resetDay, new Date(), resetDayOverrides);
+      setMonth(active.month);
+      setYear(active.year);
+    }
+  }, [resetDay, resetDayOverrides, overridesKey]);
 
   const [typeFilter, setTypeFilter] = useState<"all" | "expense" | "income">("all");
   const [includeDetails, setIncludeDetails] = useState(true);
@@ -92,15 +106,19 @@ export default function GenerateReportPage() {
   const [includeAccounts, setIncludeAccounts] = useState(true);
   const [isExporting, setIsExporting] = useState(false);
 
-  const currentCycle = useMemo(() => getCurrentCycle(resetDay, new Date()), [resetDay]);
+  const currentCycle = useMemo(
+    () => getCurrentCycle(resetDay, new Date(), resetDayOverrides),
+    [resetDay, resetDayOverrides]
+  );
   const isCurrentMonth = month === currentCycle.month && year === currentCycle.year;
 
   const cycleRange = useMemo(
-    () => getCycleRange(year, month, resetDay),
-    [year, month, resetDay]
+    () => getCycleRange(year, month, resetDay, resetDayOverrides),
+    [year, month, resetDay, resetDayOverrides]
   );
 
   const prevMonth = () => {
+    hasUserNavigatedRef.current = true;
     if (month === 1) {
       setMonth(12);
       setYear((y) => y - 1);
@@ -110,6 +128,7 @@ export default function GenerateReportPage() {
   };
 
   const nextMonth = () => {
+    hasUserNavigatedRef.current = true;
     if (month === 12) {
       setMonth(1);
       setYear((y) => y + 1);
@@ -119,40 +138,41 @@ export default function GenerateReportPage() {
   };
 
   const setThisMonth = () => {
-    const active = getCurrentCycle(resetDay, new Date());
+    hasUserNavigatedRef.current = false;
+    const active = getCurrentCycle(resetDay, new Date(), resetDayOverrides);
     setMonth(active.month);
     setYear(active.year);
   };
 
   // Queries
   const { data: summary, isLoading: isSummaryLoading } = useQuery({
-    queryKey: ["report-summary", month, year, resetDay],
+    queryKey: ["report-summary", month, year, resetDay, overridesKey],
     queryFn: () =>
-      fetch(`/api/transactions/summary?month=${month}&year=${year}&resetDay=${resetDay}`).then((r) =>
+      fetch(`/api/transactions/summary?month=${month}&year=${year}`).then((r) =>
         r.json()
       ),
   });
 
   const { data: expenseBreakdown = [] } = useQuery<ApiBreakdownItem[]>({
-    queryKey: ["report-breakdown-expense", month, year, resetDay],
+    queryKey: ["report-breakdown-expense", month, year, resetDay, overridesKey],
     queryFn: () =>
-      fetch(`/api/transactions/breakdown?month=${month}&year=${year}&type=expense&resetDay=${resetDay}`).then((r) =>
+      fetch(`/api/transactions/breakdown?month=${month}&year=${year}&type=expense`).then((r) =>
         r.json()
       ),
   });
 
   const { data: incomeBreakdown = [] } = useQuery<ApiBreakdownItem[]>({
-    queryKey: ["report-breakdown-income", month, year, resetDay],
+    queryKey: ["report-breakdown-income", month, year, resetDay, overridesKey],
     queryFn: () =>
-      fetch(`/api/transactions/breakdown?month=${month}&year=${year}&type=income&resetDay=${resetDay}`).then((r) =>
+      fetch(`/api/transactions/breakdown?month=${month}&year=${year}&type=income`).then((r) =>
         r.json()
       ),
   });
 
   const { data: fourPocketsData } = useQuery<ApiFourPocketsResponse>({
-    queryKey: ["report-four-pockets", month, year, resetDay],
+    queryKey: ["report-four-pockets", month, year, resetDay, overridesKey],
     queryFn: () =>
-      fetch(`/api/statistics/four-pockets?month=${month}&year=${year}&resetDay=${resetDay}`).then((r) =>
+      fetch(`/api/statistics/four-pockets?month=${month}&year=${year}`).then((r) =>
         r.json()
       ),
     enabled: isBudgetingEnabled,
@@ -175,9 +195,9 @@ export default function GenerateReportPage() {
   );
 
   const { data: allTransactions = [], isLoading: isTxLoading } = useQuery<ApiTransactionRow[]>({
-    queryKey: ["report-transactions", month, year, resetDay],
+    queryKey: ["report-transactions", month, year, resetDay, overridesKey],
     queryFn: () =>
-      fetch(`/api/transactions?month=${month}&year=${year}&resetDay=${resetDay}`).then((r) =>
+      fetch(`/api/transactions?month=${month}&year=${year}`).then((r) =>
         r.json()
       ),
   });
@@ -514,8 +534,27 @@ export default function GenerateReportPage() {
                   {MONTHS[month - 1]} {year}
                 </span>
                 <span className="text-[11px] font-medium text-[#7a7a7a] dark:text-[#cccccc]">
-                  Siklus: {cycleRange.label} {resetDay > 1 ? `(Gajian tgl ${resetDay})` : "(Bulanan)"}
+                  Siklus: {cycleRange.label}{" "}
+                  {cycleRange.isOverridden
+                    ? "(Gajian disesuaikan)"
+                    : resetDay > 1
+                      ? `(Gajian tgl ${resetDay})`
+                      : "(Bulanan)"}
                 </span>
+                <button
+                  type="button"
+                  onClick={() => setOverrideDialogOpen(true)}
+                  className={`mt-1 inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-medium transition-colors ${
+                    cycleRange.isOverridden
+                      ? "bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20 dark:bg-emerald-400/15 dark:text-emerald-300"
+                      : "bg-white text-[#7a7a7a] hover:bg-zinc-100 dark:bg-[#2a2a2c] dark:text-[#cccccc]"
+                  }`}
+                >
+                  <CalendarClock className="h-3 w-3" />
+                  {cycleRange.isOverridden
+                    ? "Ubah tanggal gajian"
+                    : "Sesuaikan tgl gajian"}
+                </button>
               </div>
 
               <button
@@ -1144,6 +1183,19 @@ export default function GenerateReportPage() {
           </div>
         </div>
       </div>
+
+      <PeriodOverrideDialog
+        open={overrideDialogOpen}
+        onOpenChange={setOverrideDialogOpen}
+        year={year}
+        month={month}
+        defaultResetDay={resetDay}
+        resetDayOverrides={resetDayOverrides}
+        onSave={async (nextOverrides) => {
+          hasUserNavigatedRef.current = true;
+          await setResetDayOverrides(nextOverrides);
+        }}
+      />
     </AppShell>
   );
 }

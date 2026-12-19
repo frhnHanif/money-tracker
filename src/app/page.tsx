@@ -62,13 +62,20 @@ interface BreakdownItem {
 
 export default function HomePage() {
   const { showBalance, toggleBalance } = useBalanceVisibility();
-  const { isBudgetingEnabled, resetDay } = useBudgetSettings();
+  const { isBudgetingEnabled, resetDay, resetDayOverrides, overridesKey } =
+    useBudgetSettings();
 
   const now = useMemo(() => new Date(), []);
-  const currentCycle = useMemo(() => getCurrentCycle(resetDay, now), [resetDay, now]);
+  const currentCycle = useMemo(
+    () => getCurrentCycle(resetDay, now, resetDayOverrides),
+    [resetDay, now, resetDayOverrides]
+  );
   const month = currentCycle.month;
   const year = currentCycle.year;
-  const cycleRange = useMemo(() => getCycleRange(year, month, resetDay), [year, month, resetDay]);
+  const cycleRange = useMemo(
+    () => getCycleRange(year, month, resetDay, resetDayOverrides),
+    [year, month, resetDay, resetDayOverrides]
+  );
 
   const { data: accounts = [], isLoading: accountsLoading } = useQuery<AccountLike[]>({
     queryKey: ["accounts"],
@@ -83,18 +90,18 @@ export default function HomePage() {
   });
 
   const { data: summary } = useQuery<SummaryLike>({
-    queryKey: ["summary", month, year, resetDay],
+    queryKey: ["summary", month, year, resetDay, overridesKey],
     queryFn: () =>
-      fetch(`/api/transactions/summary?month=${month}&year=${year}&resetDay=${resetDay}`).then((r) =>
+      fetch(`/api/transactions/summary?month=${month}&year=${year}`).then((r) =>
         r.json()
       ),
   });
 
   const { data: breakdown = [] } = useQuery<BreakdownItem[]>({
-    queryKey: ["breakdown", month, year, "expense", resetDay],
+    queryKey: ["breakdown", month, year, "expense", resetDay, overridesKey],
     queryFn: () =>
       fetch(
-        `/api/transactions/breakdown?month=${month}&year=${year}&type=expense&resetDay=${resetDay}`
+        `/api/transactions/breakdown?month=${month}&year=${year}&type=expense`
       ).then((r) => r.json()),
   });
 
@@ -193,7 +200,7 @@ export default function HomePage() {
           breakdown={breakdown}
           daysTracked={summary?.daysTracked ?? 0}
           daysInMonth={summary?.daysInMonth ?? 30}
-          monthLabel={resetDay === 1 ? MONTHS[month - 1] : cycleRange.shortLabel}
+          monthLabel={cycleRange.isCalendarMonth ? MONTHS[month - 1] : cycleRange.shortLabel}
         />
 
         {/* Budget widget */}

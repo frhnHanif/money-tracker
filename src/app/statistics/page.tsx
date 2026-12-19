@@ -1,10 +1,11 @@
 "use client";
 
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AppShell } from "@/components/app-shell";
 import { Button } from "@/components/ui/button";
 import { FourPocketsOverview } from "@/components/statistics/four-pockets-overview";
+import { PeriodOverrideDialog } from "@/components/period-override-dialog";
 import { useBudgetSettings } from "@/hooks/use-budget-settings";
 import { getCycleRange, getCurrentCycle } from "@/lib/cycle";
 import {
@@ -44,6 +45,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CalendarDays,
+  CalendarClock,
   Crown,
 } from "lucide-react";
 
@@ -78,7 +80,13 @@ const COLORS = [
 ];
 
 export default function StatisticsPage() {
-  const { isBudgetingEnabled, resetDay } = useBudgetSettings();
+  const {
+    isBudgetingEnabled,
+    resetDay,
+    resetDayOverrides,
+    overridesKey,
+    setResetDayOverrides,
+  } = useBudgetSettings();
 
   const [initial] = useState(() => {
     if (typeof window === "undefined") {
@@ -96,19 +104,21 @@ export default function StatisticsPage() {
   const [year, setYear] = useState(initial.year);
   const [activeTab, setActiveTab] = useState<"expense" | "income">("expense");
   const [selectedCategory, setSelectedCategory] = useState<any>(null);
+  const [overrideDialogOpen, setOverrideDialogOpen] = useState(false);
+  const hasUserInteractedRef = useRef(false);
 
   // Sync initial month & year with active cycle if URL has no month param
   useEffect(() => {
-    if (!initial.hasParam) {
-      const active = getCurrentCycle(resetDay, new Date());
+    if (!initial.hasParam && !hasUserInteractedRef.current) {
+      const active = getCurrentCycle(resetDay, new Date(), resetDayOverrides);
       setMonth(active.month);
       setYear(active.year);
     }
-  }, [resetDay, initial.hasParam]);
+  }, [resetDay, resetDayOverrides, overridesKey, initial.hasParam]);
 
   const cycleRange = useMemo(
-    () => getCycleRange(year, month, resetDay),
-    [year, month, resetDay]
+    () => getCycleRange(year, month, resetDay, resetDayOverrides),
+    [year, month, resetDay, resetDayOverrides]
   );
 
   const syncUrl = (m: number, y: number) => {
@@ -118,17 +128,17 @@ export default function StatisticsPage() {
   };
 
   const { data: breakdown = [] } = useQuery({
-    queryKey: ["breakdown", month, year, activeTab, resetDay],
+    queryKey: ["breakdown", month, year, activeTab, resetDay, overridesKey],
     queryFn: () =>
       fetch(
-        `/api/transactions/breakdown?month=${month}&year=${year}&type=${activeTab}&resetDay=${resetDay}`
+        `/api/transactions/breakdown?month=${month}&year=${year}&type=${activeTab}`
       ).then((r) => r.json()),
   });
 
   const { data: summary } = useQuery({
-    queryKey: ["summary", month, year, resetDay],
+    queryKey: ["summary", month, year, resetDay, overridesKey],
     queryFn: () =>
-      fetch(`/api/transactions/summary?month=${month}&year=${year}&resetDay=${resetDay}`).then((r) =>
+      fetch(`/api/transactions/summary?month=${month}&year=${year}`).then((r) =>
         r.json()
       ),
   });
@@ -136,15 +146,15 @@ export default function StatisticsPage() {
   const prevM = month === 1 ? 12 : month - 1;
   const prevY = month === 1 ? year - 1 : year;
   const { data: prevSummary } = useQuery({
-    queryKey: ["summary", prevM, prevY, resetDay],
+    queryKey: ["summary", prevM, prevY, resetDay, overridesKey],
     queryFn: () =>
-      fetch(`/api/transactions/summary?month=${prevM}&year=${prevY}&resetDay=${resetDay}`).then((r) =>
+      fetch(`/api/transactions/summary?month=${prevM}&year=${prevY}`).then((r) =>
         r.json()
       ),
   });
 
   const { data: trend = [] } = useQuery({
-    queryKey: ["trend", resetDay],
+    queryKey: ["trend", resetDay, overridesKey],
     queryFn: () => fetch("/api/transactions/trend").then((r) => r.json()),
   });
 
@@ -204,6 +214,7 @@ export default function StatisticsPage() {
   const topCategory = breakdown.length > 0 ? breakdown[0] : null;
 
   const prevMonth = () => {
+    hasUserInteractedRef.current = true;
     if (month === 1) {
       setMonth(12);
       setYear(year - 1);
@@ -215,6 +226,7 @@ export default function StatisticsPage() {
   };
 
   const nextMonth = () => {
+    hasUserInteractedRef.current = true;
     if (month === 12) {
       setMonth(1);
       setYear(year + 1);
@@ -271,15 +283,28 @@ export default function StatisticsPage() {
           >
             <ChevronLeft className="h-5 w-5" />
           </Button>
-          <div className="flex flex-col items-center text-center">
+          <div className="flex flex-col items-center gap-1 text-center">
             <h2 className="text-base font-semibold tracking-[-0.21px] text-[#1d1d1f] dark:text-white">
-              {resetDay === 1 ? `${MONTHS[month - 1]} ${year}` : cycleRange.label}
+              {cycleRange.isCalendarMonth
+                ? `${MONTHS[month - 1]} ${year}`
+                : cycleRange.label}
             </h2>
-            {/* {resetDay !== 1 && (
-              <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
-                Siklus Gajian tgl {resetDay}
+            <button
+              type="button"
+              onClick={() => setOverrideDialogOpen(true)}
+              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
+                cycleRange.isOverridden
+                  ? "bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20 dark:bg-emerald-400/15 dark:text-emerald-300"
+                  : "bg-[#f5f5f7] text-[#7a7a7a] hover:bg-[#e8e8ed] dark:bg-[#2a2a2c] dark:text-[#cccccc] dark:hover:bg-[#3a3a3c]"
+              }`}
+            >
+              <CalendarClock className="h-3 w-3" />
+              <span>
+                {cycleRange.isOverridden
+                  ? "Tanggal gajian disesuaikan • Ubah"
+                  : `Sesuaikan tgl gajian (${cycleRange.daysInPeriod} hari)`}
               </span>
-            )} */}
+            </button>
           </div>
           <Button
             variant="ghost"
@@ -369,7 +394,7 @@ export default function StatisticsPage() {
         {/* Insights */}
         <div>
           <h3 className="mb-3 text-sm font-semibold text-[#1d1d1f] dark:text-white">
-            Insight {resetDay === 1 ? MONTHS[month - 1] : cycleRange.shortLabel}
+            Insight {cycleRange.isCalendarMonth ? MONTHS[month - 1] : cycleRange.shortLabel}
           </h3>
           <div className="grid grid-cols-3 gap-3">
             <div className="rounded-lg bg-[#f5f5f7] p-3 dark:bg-[#2a2a2c]">
@@ -664,6 +689,19 @@ export default function StatisticsPage() {
             </div>
           </SheetContent>
         </Sheet>
+
+        <PeriodOverrideDialog
+          open={overrideDialogOpen}
+          onOpenChange={setOverrideDialogOpen}
+          year={year}
+          month={month}
+          defaultResetDay={resetDay}
+          resetDayOverrides={resetDayOverrides}
+          onSave={async (nextOverrides) => {
+            hasUserInteractedRef.current = true;
+            await setResetDayOverrides(nextOverrides);
+          }}
+        />
       </div>
     </AppShell>
   );

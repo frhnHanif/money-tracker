@@ -221,7 +221,19 @@ function PinRow({ onClick }: { onClick: () => void }) {
   );
 }
 
-function ResetDayRow({ onClick, resetDay }: { onClick: () => void; resetDay: number }) {
+function ResetDayRow({
+  onClick,
+  resetDay,
+  overrideCount,
+}: {
+  onClick: () => void;
+  resetDay: number;
+  overrideCount: number;
+}) {
+  const subtitle =
+    resetDay === 1
+      ? "Awal bulan (Tanggal 1)"
+      : `Setiap tanggal ${resetDay} (Gajian)`;
   return (
     <button
       type="button"
@@ -236,9 +248,7 @@ function ResetDayRow({ onClick, resetDay }: { onClick: () => void; resetDay: num
           Tanggal Reset Statistik
         </p>
         <p className="text-xs text-[#7a7a7a] dark:text-[#cccccc]">
-          {resetDay === 1
-            ? "Awal bulan (Tanggal 1)"
-            : `Setiap tanggal ${resetDay} (Gajian)`}
+          {overrideCount > 0 ? `${subtitle} • ${overrideCount} bulan disesuaikan` : subtitle}
         </p>
       </div>
       <span className="mr-1 rounded-full bg-[#f0f0f0] px-2 py-0.5 text-[11px] font-medium text-[#1d1d1f] dark:bg-[#3a3a3c] dark:text-[#cccccc]">
@@ -252,7 +262,9 @@ function ResetDayRow({ onClick, resetDay }: { onClick: () => void; resetDay: num
 export default function SettingsPage() {
   const [pinDialogOpen, setPinDialogOpen] = useState(false);
   const [resetDialogOpen, setResetDialogOpen] = useState(false);
-  const { resetDay, setResetDay } = useBudgetSettings();
+  const { resetDay, resetDayOverrides, setResetDay, setCycleSettings } =
+    useBudgetSettings();
+  const overrideCount = Object.keys(resetDayOverrides).length;
 
   return (
     <AppShell>
@@ -269,7 +281,11 @@ export default function SettingsPage() {
           <Row icon={Wallet} color="#0066cc" title="Akun & Rekening" href="/settings/accounts" />
           <Row icon={Tag} color="#8b5cf6" title="Kategori" href="/settings/categories" />
           <Row icon={Target} color="#f59e0b" title="Budget Bulanan" href="/settings/budgets" />
-          <ResetDayRow onClick={() => setResetDialogOpen(true)} resetDay={resetDay} />
+          <ResetDayRow
+            onClick={() => setResetDialogOpen(true)}
+            resetDay={resetDay}
+            overrideCount={overrideCount}
+          />
         </Section>
 
         <Section label="Data">
@@ -302,7 +318,9 @@ export default function SettingsPage() {
         open={resetDialogOpen}
         onOpenChange={setResetDialogOpen}
         currentResetDay={resetDay}
+        resetDayOverrides={resetDayOverrides}
         onSave={setResetDay}
+        onSaveCycle={setCycleSettings}
       />
     </AppShell>
   );

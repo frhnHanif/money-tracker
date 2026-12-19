@@ -2,12 +2,18 @@
 
 import { useSession } from "next-auth/react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import {
+  sanitizeResetDayOverrides,
+  serializeOverridesKey,
+  type ResetDayOverrides,
+} from "@/lib/cycle";
 
 interface BudgetSettingsResponse {
   monthlySalary: number;
   isBudgetingEnabled: boolean;
   resetDay: number;
+  resetDayOverrides: ResetDayOverrides;
 }
 
 const getSalaryKey = (userId?: string) =>
@@ -16,6 +22,17 @@ const getEnabledKey = (userId?: string) =>
   userId ? `budgeting_enabled_${userId}` : "budgeting_enabled";
 const getResetDayKey = (userId?: string) =>
   userId ? `budget_reset_day_${userId}` : "budget_reset_day";
+const getResetDayOverridesKey = (userId?: string) =>
+  userId ? `budget_reset_day_overrides_${userId}` : "budget_reset_day_overrides";
+
+function parseCachedOverrides(raw: string | null): ResetDayOverrides {
+  if (!raw) return {};
+  try {
+    return sanitizeResetDayOverrides(JSON.parse(raw));
+  } catch {
+    return {};
+  }
+}
 
 export function useBudgetSettings() {
   const queryClient = useQueryClient();
@@ -26,6 +43,7 @@ export function useBudgetSettings() {
   const [cachedSalary, setCachedSalary] = useState<number | null>(null);
   const [cachedEnabled, setCachedEnabled] = useState<boolean | null>(null);
   const [cachedResetDay, setCachedResetDay] = useState<number | null>(null);
+  const [cachedOverrides, setCachedOverrides] = useState<ResetDayOverrides | null>(null);
 
   useEffect(() => {
     if (!userId) return;
@@ -43,6 +61,10 @@ export function useBudgetSettings() {
       const parsed = parseInt(r, 10);
       if (!isNaN(parsed) && parsed >= 1 && parsed <= 31) setCachedResetDay(parsed);
     }
+    const o = localStorage.getItem(getResetDayOverridesKey(userId));
+    if (o !== null) {
+      setCachedOverrides(parseCachedOverrides(o));
+    }
   }, [userId]);
 
   const { data, isLoading } = useQuery<BudgetSettingsResponse>({
@@ -51,33 +73,82 @@ export function useBudgetSettings() {
       const res = await fetch("/api/budget-settings");
       if (!res.ok) throw new Error("Failed to fetch budget settings");
       const json = await res.json();
+      const normalized: BudgetSettingsResponse = {
+        monthlySalary: json.monthlySalary ?? 0,
+        isBudgetingEnabled: json.isBudgetingEnabled ?? true,
+        resetDay: json.resetDay ?? 1,
+        resetDayOverrides: sanitizeResetDayOverrides(
+          json.resetDayOverrides,
+          json.resetDay ?? 1
+        ),
+      };
       if (userId) {
-        localStorage.setItem(getSalaryKey(userId), String(json.monthlySalary));
-        localStorage.setItem(getEnabledKey(userId), String(json.isBudgetingEnabled));
-        localStorage.setItem(getResetDayKey(userId), String(json.resetDay ?? 1));
+        localStorage.setItem(getSalaryKey(userId), String(normalized.monthlySalary));
+        localStorage.setItem(
+          getEnabledKey(userId),
+          String(normalized.isBudgetingEnabled)
+        );
+        localStorage.setItem(getResetDayKey(userId), String(normalized.resetDay));
+        localStorage.setItem(
+          getResetDayOverridesKey(userId),
+          JSON.stringify(normalized.resetDayOverrides)
+        );
       }
-      return json;
+      return normalized;
     },
     enabled: !!userId,
     staleTime: 60 * 1000,
   });
+
+  const invalidateCycleDependents = () => {
+    const keys = [
+      "four-pockets",
+      "summary",
+      "breakdown",
+      "trend",
+      "balances",
+      "transactions",
+      "report-summary",
+      "report-breakdown-expense",
+      "report-breakdown-income",
+      "report-four-pockets",
+      "report-transactions",
+      "notifications",
+    ];
+    for (const k of keys) {
+      queryClient.invalidateQueries({ queryKey: [k] });
+    }
+  };
 
   const mutation = useMutation({
     mutationFn: async (payload: {
       monthlySalary?: number;
       isBudgetingEnabled?: boolean;
       resetDay?: number;
+      resetDayOverrides?: ResetDayOverrides;
     }) => {
       const res = await fetch("/api/budget-settings", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      if (!res.ok) throw new Error("Failed to update budget settings");
-      return res.json();
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => null);
+        throw new Error(errBody?.error || "Failed to update budget settings");
+      }
+      return res.json() as Promise<BudgetSettingsResponse>;
     },
     onMutate: async (newValues) => {
       if (!userId) return;
+      const updatesCycle =
+        newValues.resetDay !== undefined || newValues.resetDayOverrides !== undefined;
+
+      // Avoid optimistic cache updates for cycle changes so dependent queries
+      // do not refetch stale DB data before PATCH commits.
+      if (updatesCycle) {
+        return { previous: undefined, optimistic: false };
+      }
+
       await queryClient.cancelQueries({ queryKey: ["budget-settings", userId] });
       const previous = queryClient.getQueryData<BudgetSettingsResponse>([
         "budget-settings",
@@ -89,40 +160,88 @@ export function useBudgetSettings() {
         setCachedSalary(newValues.monthlySalary);
       }
       if (newValues.isBudgetingEnabled !== undefined) {
-        localStorage.setItem(getEnabledKey(userId), String(newValues.isBudgetingEnabled));
+        localStorage.setItem(
+          getEnabledKey(userId),
+          String(newValues.isBudgetingEnabled)
+        );
         setCachedEnabled(newValues.isBudgetingEnabled);
       }
-      if (newValues.resetDay !== undefined) {
-        localStorage.setItem(getResetDayKey(userId), String(newValues.resetDay));
-        setCachedResetDay(newValues.resetDay);
+
+      queryClient.setQueryData<BudgetSettingsResponse>(
+        ["budget-settings", userId],
+        (old) => ({
+          monthlySalary: newValues.monthlySalary ?? old?.monthlySalary ?? 0,
+          isBudgetingEnabled:
+            newValues.isBudgetingEnabled ?? old?.isBudgetingEnabled ?? true,
+          resetDay: old?.resetDay ?? 1,
+          resetDayOverrides: old?.resetDayOverrides ?? {},
+        })
+      );
+
+      return { previous, optimistic: true };
+    },
+    onSuccess: (updated) => {
+      const normalized: BudgetSettingsResponse = {
+        monthlySalary: updated.monthlySalary ?? 0,
+        isBudgetingEnabled: updated.isBudgetingEnabled ?? true,
+        resetDay: updated.resetDay ?? 1,
+        resetDayOverrides: sanitizeResetDayOverrides(
+          updated.resetDayOverrides,
+          updated.resetDay ?? 1
+        ),
+      };
+
+      if (userId) {
+        localStorage.setItem(getSalaryKey(userId), String(normalized.monthlySalary));
+        localStorage.setItem(
+          getEnabledKey(userId),
+          String(normalized.isBudgetingEnabled)
+        );
+        localStorage.setItem(getResetDayKey(userId), String(normalized.resetDay));
+        localStorage.setItem(
+          getResetDayOverridesKey(userId),
+          JSON.stringify(normalized.resetDayOverrides)
+        );
+        queryClient.setQueryData(["budget-settings", userId], normalized);
       }
 
-      queryClient.setQueryData<BudgetSettingsResponse>(["budget-settings", userId], (old) => ({
-        monthlySalary: newValues.monthlySalary ?? old?.monthlySalary ?? 0,
-        isBudgetingEnabled: newValues.isBudgetingEnabled ?? old?.isBudgetingEnabled ?? true,
-        resetDay: newValues.resetDay ?? old?.resetDay ?? 1,
-      }));
-
-      return { previous };
+      setCachedSalary(normalized.monthlySalary);
+      setCachedEnabled(normalized.isBudgetingEnabled);
+      setCachedResetDay(normalized.resetDay);
+      setCachedOverrides(normalized.resetDayOverrides);
+      invalidateCycleDependents();
     },
     onError: (_err, _newValues, context) => {
-      if (context?.previous && userId) {
+      if (context?.optimistic && context?.previous && userId) {
         queryClient.setQueryData(["budget-settings", userId], context.previous);
-        localStorage.setItem(getSalaryKey(userId), String(context.previous.monthlySalary));
-        localStorage.setItem(getEnabledKey(userId), String(context.previous.isBudgetingEnabled));
-        localStorage.setItem(getResetDayKey(userId), String(context.previous.resetDay ?? 1));
+        localStorage.setItem(
+          getSalaryKey(userId),
+          String(context.previous.monthlySalary)
+        );
+        localStorage.setItem(
+          getEnabledKey(userId),
+          String(context.previous.isBudgetingEnabled)
+        );
+        localStorage.setItem(
+          getResetDayKey(userId),
+          String(context.previous.resetDay ?? 1)
+        );
+        localStorage.setItem(
+          getResetDayOverridesKey(userId),
+          JSON.stringify(context.previous.resetDayOverrides ?? {})
+        );
       }
     },
-    onSettled: () => {
+    onSettled: (_data, _err, variables) => {
       if (userId) {
         queryClient.invalidateQueries({ queryKey: ["budget-settings", userId] });
       }
-      queryClient.invalidateQueries({ queryKey: ["four-pockets"] });
-      queryClient.invalidateQueries({ queryKey: ["summary"] });
-      queryClient.invalidateQueries({ queryKey: ["breakdown"] });
-      queryClient.invalidateQueries({ queryKey: ["trend"] });
-      queryClient.invalidateQueries({ queryKey: ["balances"] });
-      queryClient.invalidateQueries({ queryKey: ["transactions"] });
+      if (
+        variables?.resetDay === undefined &&
+        variables?.resetDayOverrides === undefined
+      ) {
+        invalidateCycleDependents();
+      }
     },
   });
 
@@ -132,6 +251,18 @@ export function useBudgetSettings() {
     data?.monthlySalary ?? cachedSalary ?? 0;
   const resetDay =
     data?.resetDay ?? cachedResetDay ?? 1;
+  const resetDayOverrides = useMemo(
+    () =>
+      sanitizeResetDayOverrides(
+        data?.resetDayOverrides ?? cachedOverrides ?? {},
+        resetDay
+      ),
+    [data?.resetDayOverrides, cachedOverrides, resetDay]
+  );
+  const overridesKey = useMemo(
+    () => serializeOverridesKey(resetDayOverrides),
+    [resetDayOverrides]
+  );
   const mounted = status !== "loading";
 
   return {
@@ -140,7 +271,15 @@ export function useBudgetSettings() {
     monthlySalary,
     setSalary: (val: number) => mutation.mutate({ monthlySalary: val }),
     resetDay,
+    resetDayOverrides,
+    overridesKey,
     setResetDay: (val: number) => mutation.mutateAsync({ resetDay: val }),
+    setResetDayOverrides: (overrides: ResetDayOverrides) =>
+      mutation.mutateAsync({ resetDayOverrides: overrides }),
+    setCycleSettings: (payload: {
+      resetDay?: number;
+      resetDayOverrides?: ResetDayOverrides;
+    }) => mutation.mutateAsync(payload),
     mounted,
     isLoading: status === "loading" || (isLoading && cachedSalary === null),
   };

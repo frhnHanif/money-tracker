@@ -2,15 +2,54 @@ import { db } from "../db";
 import { accounts, categories, transactions, budgets, dues, settlements, subscriptions, users } from "../db/schema";
 import { eq, and, gte, lte, sql, desc, asc, or, isNull } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
-import { getCycleRange, getCurrentCycle } from "../cycle";
+import {
+  getCycleRange,
+  getCurrentCycle,
+  sanitizeResetDayOverrides,
+  type ResetDayOverrides,
+} from "../cycle";
 
-export async function getUserResetDay(userId: string): Promise<number> {
+export interface UserCycleConfig {
+  resetDay: number;
+  resetDayOverrides: ResetDayOverrides;
+}
+
+export async function getUserCycleConfig(userId: string): Promise<UserCycleConfig> {
   const [user] = await db
-    .select({ resetDay: users.resetDay })
+    .select({
+      resetDay: users.resetDay,
+      resetDayOverrides: users.resetDayOverrides,
+    })
     .from(users)
     .where(eq(users.id, userId))
     .limit(1);
-  return user?.resetDay ?? 1;
+  const resetDay = user?.resetDay ?? 1;
+  return {
+    resetDay,
+    resetDayOverrides: sanitizeResetDayOverrides(user?.resetDayOverrides, resetDay),
+  };
+}
+
+export async function getUserResetDay(userId: string): Promise<number> {
+  const cfg = await getUserCycleConfig(userId);
+  return cfg.resetDay;
+}
+
+async function resolveCycleConfig(
+  userId: string,
+  cycleConfigOrResetDay?: UserCycleConfig | number
+): Promise<UserCycleConfig> {
+  if (cycleConfigOrResetDay && typeof cycleConfigOrResetDay === "object") {
+    return cycleConfigOrResetDay;
+  }
+  const cfg = await getUserCycleConfig(userId);
+  if (typeof cycleConfigOrResetDay === "number") {
+    return {
+      resetDay: cycleConfigOrResetDay,
+      resetDayOverrides: sanitizeResetDayOverrides(cfg.resetDayOverrides, cycleConfigOrResetDay),
+    };
+  }
+  return cfg;
 }
 
 // Accounts
@@ -202,7 +241,7 @@ export async function getTransactions({
   userId: string;
   month?: number;
   year?: number;
-  resetDay?: number;
+  resetDay?: UserCycleConfig | number;
   accountId?: number;
   categoryId?: number;
   type?: string;
@@ -210,8 +249,13 @@ export async function getTransactions({
   const conditions: (SQL<unknown> | undefined)[] = [eq(transactions.userId, userId)];
 
   if (month && year) {
-    const userResetDay = resetDay ?? (await getUserResetDay(userId));
-    const { startDate, endDate } = getCycleRange(year, month, userResetDay);
+    const cfg = await resolveCycleConfig(userId, resetDay);
+    const { startDate, endDate } = getCycleRange(
+      year,
+      month,
+      cfg.resetDay,
+      cfg.resetDayOverrides
+    );
     conditions.push(gte(transactions.date, startDate));
     conditions.push(lte(transactions.date, endDate));
   }
@@ -310,10 +354,15 @@ export async function getAccountsMonthNetBatch(
   userId: string,
   month: number,
   year: number,
-  resetDay?: number
+  resetDay?: UserCycleConfig | number
 ): Promise<Record<number, number>> {
-  const userResetDay = resetDay ?? (await getUserResetDay(userId));
-  const { startDate, endDate } = getCycleRange(year, month, userResetDay);
+  const cfg = await resolveCycleConfig(userId, resetDay);
+  const { startDate, endDate } = getCycleRange(
+    year,
+    month,
+    cfg.resetDay,
+    cfg.resetDayOverrides
+  );
 
   const rows = await db
     .select({
@@ -353,10 +402,15 @@ export async function getAccountMonthNet(
   accountId: number,
   month: number,
   year: number,
-  resetDay?: number
+  resetDay?: UserCycleConfig | number
 ) {
-  const userResetDay = resetDay ?? (await getUserResetDay(userId));
-  const { startDate, endDate } = getCycleRange(year, month, userResetDay);
+  const cfg = await resolveCycleConfig(userId, resetDay);
+  const { startDate, endDate } = getCycleRange(
+    year,
+    month,
+    cfg.resetDay,
+    cfg.resetDayOverrides
+  );
 
   const result = await db
     .select({
@@ -390,10 +444,15 @@ export async function getMonthlySummary(
   userId: string,
   month: number,
   year: number,
-  resetDay?: number
+  resetDay?: UserCycleConfig | number
 ) {
-  const userResetDay = resetDay ?? (await getUserResetDay(userId));
-  const { startDate, endDate, daysInPeriod } = getCycleRange(year, month, userResetDay);
+  const cfg = await resolveCycleConfig(userId, resetDay);
+  const { startDate, endDate, daysInPeriod } = getCycleRange(
+    year,
+    month,
+    cfg.resetDay,
+    cfg.resetDayOverrides
+  );
 
   const result = await db
     .select({
@@ -461,10 +520,15 @@ export async function getCategoryBreakdown(
   month: number,
   year: number,
   type: "expense" | "income" = "expense",
-  resetDay?: number
+  resetDay?: UserCycleConfig | number
 ) {
-  const userResetDay = resetDay ?? (await getUserResetDay(userId));
-  const { startDate, endDate } = getCycleRange(year, month, userResetDay);
+  const cfg = await resolveCycleConfig(userId, resetDay);
+  const { startDate, endDate } = getCycleRange(
+    year,
+    month,
+    cfg.resetDay,
+    cfg.resetDayOverrides
+  );
 
   const result = await db
     .select({
@@ -508,14 +572,14 @@ export async function getCategoryBreakdown(
 export async function getMonthlyTrend(
   userId: string,
   monthCount: number = 6,
-  resetDay?: number
+  resetDay?: UserCycleConfig | number
 ) {
   const result = [];
   const now = new Date();
-  const userResetDay = resetDay ?? (await getUserResetDay(userId));
+  const cfg = await resolveCycleConfig(userId, resetDay);
 
   // Determine current active cycle
-  const currentCycle = getCurrentCycle(userResetDay, now);
+  const currentCycle = getCurrentCycle(cfg.resetDay, now, cfg.resetDayOverrides);
   let curYear = currentCycle.year;
   let curMonth = currentCycle.month;
 
@@ -532,8 +596,13 @@ export async function getMonthlyTrend(
   }
 
   for (const c of cycles) {
-    const cycleRange = getCycleRange(c.year, c.month, userResetDay);
-    const summary = await getMonthlySummary(userId, c.month, c.year, userResetDay);
+    const cycleRange = getCycleRange(
+      c.year,
+      c.month,
+      cfg.resetDay,
+      cfg.resetDayOverrides
+    );
+    const summary = await getMonthlySummary(userId, c.month, c.year, cfg);
     result.push({
       month: cycleRange.shortLabel,
       fullLabel: cycleRange.label,
@@ -572,10 +641,16 @@ export async function getFourPocketsSummary(
   userId: string,
   month: number,
   year: number,
-  resetDay?: number
+  resetDay?: UserCycleConfig | number
 ) {
-  const userResetDay = resetDay ?? (await getUserResetDay(userId));
-  const { startDate, endDate } = getCycleRange(year, month, userResetDay);
+  const cfg = await resolveCycleConfig(userId, resetDay);
+  const cycleRange = getCycleRange(
+    year,
+    month,
+    cfg.resetDay,
+    cfg.resetDayOverrides
+  );
+  const { startDate, endDate } = cycleRange;
 
   // 1. Fetch user categories and their budgets
   const userCategories = await db
@@ -762,7 +837,8 @@ export async function getFourPocketsSummary(
     year,
     startDate,
     endDate,
-    resetDay: userResetDay,
+    resetDay: cycleRange.resetDay,
+    isOverridden: cycleRange.isOverridden,
     totalTarget,
     totalSpent,
     monthIncome,

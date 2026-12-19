@@ -8,6 +8,7 @@ import {
   uuid,
   date,
   text,
+  jsonb,
   pgEnum,
   index,
   uniqueIndex,
@@ -53,6 +54,10 @@ export const users = pgTable("users", {
   monthlySalary: integer("monthly_salary").notNull().default(0),
   budgetingEnabled: boolean("budgeting_enabled").notNull().default(true),
   resetDay: integer("reset_day").notNull().default(1),
+  resetDayOverrides: jsonb("reset_day_overrides")
+    .$type<Record<string, number>>()
+    .notNull()
+    .default({}),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 

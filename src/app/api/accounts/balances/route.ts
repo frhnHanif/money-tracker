@@ -3,7 +3,7 @@ import { getUserId } from "@/lib/session";
 import {
   getAccounts,
   getAccountsMonthNetBatch,
-  getUserResetDay,
+  getUserCycleConfig,
 } from "@/lib/db/queries";
 import { getCurrentCycle } from "@/lib/cycle";
 
@@ -12,11 +12,15 @@ export async function GET() {
   if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const allAccounts = await getAccounts(userId);
-  const resetDay = await getUserResetDay(userId);
+  const cycleConfig = await getUserCycleConfig(userId);
   const now = new Date();
-  const { month, year } = getCurrentCycle(resetDay, now);
+  const { month, year } = getCurrentCycle(
+    cycleConfig.resetDay,
+    now,
+    cycleConfig.resetDayOverrides
+  );
 
-  const monthNetMap = await getAccountsMonthNetBatch(userId, month, year, resetDay);
+  const monthNetMap = await getAccountsMonthNetBatch(userId, month, year, cycleConfig);
 
   const balances: Record<
     number,

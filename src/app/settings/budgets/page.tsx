@@ -92,7 +92,9 @@ export default function BudgetsPage() {
     monthlySalary,
     setSalary,
     resetDay,
+    resetDayOverrides,
     setResetDay,
+    setCycleSettings,
     mounted,
   } = useBudgetSettings();
 
@@ -304,6 +306,11 @@ export default function BudgetsPage() {
                       {resetDay === 1
                         ? "Tanggal 1 (Awal bulan)"
                         : `Setiap tanggal ${resetDay}`}
+                      {Object.keys(resetDayOverrides).length > 0 && (
+                        <span className="ml-1.5 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                          • {Object.keys(resetDayOverrides).length} bulan disesuaikan
+                        </span>
+                      )}
                     </p>
                   </div>
                 </div>
@@ -495,7 +502,9 @@ export default function BudgetsPage() {
         open={resetDialogOpen}
         onOpenChange={setResetDialogOpen}
         currentResetDay={resetDay}
+        resetDayOverrides={resetDayOverrides}
         onSave={setResetDay}
+        onSaveCycle={setCycleSettings}
       />
     </AppShell>
   );

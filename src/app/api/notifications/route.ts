@@ -9,7 +9,7 @@ import {
   getLastTransactionDate,
   countTransactionsOnDate,
   getDues,
-  getUserResetDay,
+  getUserCycleConfig,
 } from "@/lib/db/queries";
 import { getCurrentCycle } from "@/lib/cycle";
 import { isPaidThisCycle, daysUntil } from "@/lib/subscriptions";
@@ -35,8 +35,12 @@ export async function GET(req: NextRequest) {
 
   const items: NotificationItem[] = [];
   const now = new Date();
-  const resetDay = await getUserResetDay(userId);
-  const { month, year } = getCurrentCycle(resetDay, now);
+  const cycleConfig = await getUserCycleConfig(userId);
+  const { month, year } = getCurrentCycle(
+    cycleConfig.resetDay,
+    now,
+    cycleConfig.resetDayOverrides
+  );
 
   // 1) Subscriptions overdue / due soon
   const subs = await getSubscriptions(userId);
@@ -66,8 +70,8 @@ export async function GET(req: NextRequest) {
   // 2) Budgets over / >= 80%
   const [budgets, breakdown, summary] = await Promise.all([
     getBudgets(userId),
-    getCategoryBreakdown(userId, month, year, "expense"),
-    getMonthlySummary(userId, month, year),
+    getCategoryBreakdown(userId, month, year, "expense", cycleConfig),
+    getMonthlySummary(userId, month, year, cycleConfig),
   ]);
   const spentByCategory = new Map(
     breakdown.map((b) => [b.categoryId, b.total])
